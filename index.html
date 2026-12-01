@@ -136,6 +136,19 @@ dialog::backdrop{background:rgba(3,9,15,.66)}
     </form>
   </section>
 
+  <!-- MFA (TOTP) -->
+  <section id="mfa" class="hidden">
+    <form class="card auth" id="mfaForm">
+      <div class="logo"><b>التحقق بخطوتين</b></div>
+      <p class="sub" id="mfaSub"></p>
+      <div id="mfaEnroll" class="hidden" style="text-align:center"><img id="mfaQr" alt="QR" style="width:180px;height:180px;background:#fff;border-radius:10px;padding:6px"><p class="muted">أو اكتب المفتاح يدويًا: <span id="mfaSecret" dir="ltr" style="font-family:monospace;user-select:all"></span></p></div>
+      <div id="mfaMsg" class="err hidden"></div>
+      <div class="field"><label>الكود (6 أرقام)</label><input id="mfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required></div>
+      <button class="primary" style="width:100%;padding:11px">تأكيد</button>
+      <button type="button" class="ghost" style="width:100%;margin-top:8px" id="mfaOut">خروج</button>
+    </form>
+  </section>
+
   <!-- forced password change -->
   <section id="chpw" class="hidden">
     <form class="card auth" id="chpwForm">
@@ -226,6 +239,43 @@ $('#chpwForm').addEventListener('submit', async e => {
   toast('تم تغيير كلمة المرور'); await boot();
 });
 
+
+/* ================= التحقق بخطوتين ================= */
+let MFA = {};
+async function needMfa() {
+  const { data: aal } = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
+  if (!aal) return false;
+  if (aal.currentLevel === 'aal2') return false;
+  return S.me.role === 'admin' || aal.nextLevel === 'aal2';
+}
+async function showMfa() {
+  const m = $('#mfaMsg'); m.classList.add('hidden'); $('#mfaCode').value = '';
+  const { data: fl } = await sb.auth.mfa.listFactors();
+  const ver = ((fl && fl.totp) || []).find(f => f.status === 'verified');
+  for (const f of ((fl && fl.all) || [])) if (f.status === 'unverified') await sb.auth.mfa.unenroll({ factorId: f.id });
+  if (ver) {
+    MFA = { factorId: ver.id };
+    $('#mfaEnroll').classList.add('hidden');
+    $('#mfaSub').textContent = 'اكتب الكود الحالي من تطبيق المصادقة.';
+  } else {
+    const { data, error } = await sb.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'bridge-' + Date.now() });
+    if (error) { m.textContent = 'تعذر تفعيل التحقق: ' + error.message; m.classList.remove('hidden'); show('mfa'); return; }
+    MFA = { factorId: data.id };
+    $('#mfaQr').src = data.totp.qr_code; $('#mfaSecret').textContent = data.totp.secret;
+    $('#mfaEnroll').classList.remove('hidden');
+    $('#mfaSub').textContent = 'حساب الأدمن لازم يتفعّل عليه التحقق بخطوتين. امسح الكود بتطبيق مصادقة (Google Authenticator أو غيره) واكتب الكود.';
+  }
+  show('mfa');
+}
+$('#mfaOut').addEventListener('click', async () => { await sb.auth.signOut(); location.reload(); });
+$('#mfaForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const m = $('#mfaMsg'); m.classList.add('hidden');
+  const { error } = await sb.auth.mfa.challengeAndVerify({ factorId: MFA.factorId, code: $('#mfaCode').value.trim() });
+  if (error) { m.textContent = 'الكود غلط أو منتهي.'; m.classList.remove('hidden'); return; }
+  await boot();
+});
+
 async function boot() {
   const { data: { session } } = await sb.auth.getSession();
   if (!session) { show('login'); return; }
@@ -237,6 +287,7 @@ async function boot() {
     show('login'); $('#loginErr').textContent = 'الحساب موقوف. كلم مدير النظام.'; $('#loginErr').classList.remove('hidden');
     await sb.auth.signOut(); return;
   }
+  if (await needMfa()) { await showMfa(); return; }
   sb.rpc('touch_last_seen');
   show('app');
   $('#whoName').textContent = me.full_name || me.username;
@@ -246,7 +297,7 @@ async function boot() {
   openTab(S.tab);
 }
 function show(which) {
-  ['login', 'chpw', 'app'].forEach(id => $('#' + id).classList.toggle('hidden', id !== which));
+  ['login', 'chpw', 'mfa', 'app'].forEach(id => $('#' + id).classList.toggle('hidden', id !== which));
 }
 
 /* ================= التابات ================= */
